@@ -1,5 +1,7 @@
 # ctxgrep
 
+**Moved 2026-11-28: ctxgrep (and the ctxgauge hook, the index and backup units) now live in `~/dev/agent-spaces/tools/ctxgrep` (with `core` and `e2e` inside it), with this repo's full history. Build and install it from there with `BIN_NAME=ctxgrep tools/bin/ship.sh master`. Claude Code's settings and the systemd units now point there. The code here is no longer built, installed or run. GitHub's `mackenziebowes/ctxgrep` is kept current from there with `git subtree push --prefix=tools/ctxgrep`.**
+
 `ctxgrep` searches every Claude Code conversation you have ever had, on this machine, in one command, so you can find "that thing we figured out last week" without remembering which project it was in.
 
 It reads the transcripts Claude Code already keeps in `~/.claude/projects` (your messages, Claude's replies, and the output of every tool it ran) and builds a small search index from them. Your transcripts are never changed, and nothing leaves your machine.
