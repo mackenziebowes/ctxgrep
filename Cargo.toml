@@ -3,13 +3,16 @@ name = "ctxgrep"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
+publish = false
 description = "grep over every Claude Code session on this machine"
 
-[dependencies]
-rusqlite = { version = "0.37", features = ["bundled", "functions"] }
-regex = "1"
-libc = "0.2"
-serde_json = "1"
+# The leaf: the binary we ship. No unit tests of its own (`test = false`), so `cargo test` never compiles
+# it twice. The logic is ctxgrep-core (core/); ctxgrep-e2e (e2e/) tests this file from the outside, named by CTXGREP_BIN.
+[[bin]]
+name = "ctxgrep"
+path = "src/main.rs"
+test = false
 
-[profile.release]
-opt-level = 3
+[dependencies]
+ctxgrep-core = { path = "core" }
+libc = "0.2"

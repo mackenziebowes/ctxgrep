@@ -1,0 +1,12 @@
+[package]
+name = "ctxgrep-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# ctxgrep's logic and its unit tests. The black-box tests of the built file are in ctxgrep-e2e.
+[dependencies]
+rusqlite = { version = "0.37", features = ["bundled", "functions"] }
+regex = "1"
+serde_json = "1"

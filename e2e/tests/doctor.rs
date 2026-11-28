@@ -1,4 +1,5 @@
 //! `ctxgrep doctor` and the install path, run against the built binary with a made-up transcript folder.
+use ctxgrep_e2e::bin;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -11,7 +12,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn ctxgrep(src: &PathBuf, db: &PathBuf, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ctxgrep")).args(args).env("CTXGREP_SRC", src).env("CTXGREP_DB", db).output().unwrap()
+    Command::new(bin()).args(args).env("CTXGREP_SRC", src).env("CTXGREP_DB", db).output().unwrap()
 }
 
 fn text(o: &Output) -> String { String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr) }

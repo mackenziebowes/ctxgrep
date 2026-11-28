@@ -57,6 +57,8 @@ session 7be40d15-0000-4000-8000-000000000002
 
 ## Install
 
+On Mackenzie's machine, ctxgrep's home is `~/dev/agent-spaces/tools/ctxgrep` (moved from `~/dev/projects/agent-memory` on 2026-11-28 with its history). It is built and installed there with `BIN_NAME=ctxgrep tools/bin/ship.sh master`; the logic is in `core/`, the black-box tests in `e2e/` (they run the file named by `CTXGREP_BIN`). GitHub's `mackenziebowes/ctxgrep` is a mirror, kept current with `git subtree push --prefix=tools/ctxgrep`; its `Cargo.lock` is for building this folder alone, as below.
+
 Ask your Claude Code: "Install ctxgrep from https://github.com/mackenziebowes/ctxgrep by following its INSTALL.md." It builds `ctxgrep` from source (needs Rust and a C compiler), installs it into a folder you pick, and ends by running `ctxgrep doctor`.
 
 ## What is not in this release

@@ -1,0 +1,12 @@
+[package]
+name = "ctxgrep-e2e"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# Tests of the shipped file. Depends on nothing in the workspace, so a change to ctxgrep never recompiles
+# these tests; they run whatever file CTXGREP_BIN names. Only bin/ship.sh runs them (it builds the file first).
+[lib]
+path = "src/lib.rs"
+test = false
