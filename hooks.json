@@ -1,0 +1,11 @@
+{
+  "ctxgrep-index": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./hooks/index-turn.sh",
+        "timeout": 10
+      }
+    ]
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "name": "ctxgrep",
+  "version": "0.2.0",
+  "description": "Search and review past Claude Code and Antigravity sessions (user prompts, assistant replies, thinking, and tool calls) with ctxgrep.",
+  "license": "MIT",
+  "repository": "https://github.com/mackenziebowes/ctxgrep"
+}

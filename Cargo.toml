@@ -1,9 +1,9 @@
 [package]
 name = "ctxgrep"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
-description = "grep over every Claude Code session on this machine"
+description = "grep over every Claude Code and Antigravity session on this machine"
 
 [dependencies]
 rusqlite = { version = "0.37", features = ["bundled", "functions"] }

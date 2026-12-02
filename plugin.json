@@ -1,0 +1,15 @@
+{
+  "name": "ctxgrep",
+  "displayName": "ctxgrep",
+  "description": "Search and review past Claude Code and Antigravity sessions (user prompts, assistant replies, thinking, and tool calls) with ctxgrep.",
+  "version": "0.2.0",
+  "author": "Mackenzie Bowes (mackenzie@mackenziebowes.com)",
+  "homepage": "https://www.mackenziebowes.com/tools/ctxgrep",
+  "repository": "https://github.com/mackenziebowes/ctxgrep",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Search past sessions for how we fixed the checkout bug",
+    "Show my recent Antigravity sessions in this workspace",
+    "Review the full transcript of the last session with --full"
+  ]
+}

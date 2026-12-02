@@ -1,10 +1,11 @@
-//! ctxgrep: grep over every Claude Code session on this machine. One SQLite store (spans + FTS5) built from the raw
-//! transcripts in ~/.claude/projects, which stay the source of truth; `ctxgrep rebuild` makes the store again from them.
+//! ctxgrep: grep over every Claude Code and Antigravity session on this machine. One SQLite store (spans + FTS5)
+//! built from raw transcripts (~/.claude/projects and ~/.gemini/antigravity*/brain), which stay the source of truth;
+//! `ctxgrep rebuild` makes the store again from them.
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Longest text kept per span, in bytes; `bytes` keeps the real length. A choice for today, to keep the store small.
 const MAX_TEXT: usize = 100_000;
@@ -29,8 +30,17 @@ fn home() -> PathBuf { PathBuf::from(std::env::var("HOME").expect("HOME is not s
 fn db_path() -> PathBuf {
     std::env::var("CTXGREP_DB").map(PathBuf::from).unwrap_or_else(|_| home().join(".local/share/ctxgrep/ctxgrep.db"))
 }
-fn src_dir() -> PathBuf {
-    std::env::var("CTXGREP_SRC").map(PathBuf::from).unwrap_or_else(|_| home().join(".claude/projects"))
+fn src_dirs() -> Vec<PathBuf> {
+    if let Ok(v) = std::env::var("CTXGREP_SRC") {
+        return v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect();
+    }
+    let h = home();
+    vec![
+        h.join(".claude/projects"),
+        h.join(".gemini/antigravity/brain"),
+        h.join(".gemini/antigravity-cli/brain"),
+        h.join(".gemini/antigravity-ide/brain"),
+    ]
 }
 
 /// Open the store for writing, making its folder and tables if needed; the error says which step failed.
@@ -63,17 +73,28 @@ fn doctor() -> ! {
         Err(e) => line(false, "binary", format!("SQLite has no FTS5 ({e}); rebuild with `cargo build --release` from a clean clone")),
     }
 
-    // 2. the source folder exists and has transcripts
-    let src = src_dir();
-    if !src.is_dir() {
-        line(false, "source", format!("{} is not a folder; run Claude Code once so it exists, or set CTXGREP_SRC to the folder that holds your .jsonl transcripts", src.display()));
+    // 2. at least one source folder exists and has transcripts
+    let srcs = src_dirs();
+    let existing: Vec<&PathBuf> = srcs.iter().filter(|d| d.is_dir()).collect();
+    if existing.is_empty() {
+        let listed = srcs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ");
+        line(false, "source", format!("none of {listed} is a folder; run Claude Code or Antigravity once, or set CTXGREP_SRC to the folder(s) that hold your .jsonl transcripts"));
     } else {
-        let mut files = Vec::new();
-        jsonl_files(&src, &mut files);
-        if files.is_empty() {
-            line(false, "source", format!("{} has no .jsonl transcripts; have a Claude Code conversation first, or point CTXGREP_SRC at the right folder", src.display()));
+        let mut total = 0usize;
+        let mut with_files = Vec::new();
+        for d in &existing {
+            let mut files = Vec::new();
+            jsonl_files(d, &mut files);
+            if !files.is_empty() {
+                total += files.len();
+                with_files.push(format!("{} ({})", d.display(), files.len()));
+            }
+        }
+        if total == 0 {
+            let listed = existing.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ");
+            line(false, "source", format!("{listed} has no .jsonl transcripts; have a conversation first, or point CTXGREP_SRC at the right folder"));
         } else {
-            line(true, "source", format!("{} has {} transcript files", src.display(), files.len()));
+            line(true, "source", format!("{total} transcript files in {}", with_files.join(", ")));
         }
     }
 
@@ -96,6 +117,12 @@ fn doctor() -> ! {
 
 fn die(msg: &str) -> ! { eprintln!("ctxgrep: {msg}"); std::process::exit(2) }
 
+fn sidecar_path(p: &Path, suffix: &str) -> PathBuf {
+    let mut os = p.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
 fn main() {
     // Stop quietly when the reader goes away (ctxgrep ... | head), as grep does.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL); }
@@ -104,11 +131,11 @@ fn main() {
         None | Some("-h") | Some("--help") | Some("help") => print!("{HELP}"),
         Some("-V") | Some("--version") | Some("version") => println!("ctxgrep {}", env!("CARGO_PKG_VERSION")),
         Some("doctor") => doctor(),
-        Some("index") => index(&open()),
+        Some("index") => index(&open(), &args[1..]),
         Some("rebuild") => {
             let p = db_path();
-            for f in [p.clone(), p.with_extension("db-wal"), p.with_extension("db-shm")] { let _ = std::fs::remove_file(f); }
-            index(&open())
+            for f in [p.clone(), sidecar_path(&p, "-wal"), sidecar_path(&p, "-shm")] { let _ = std::fs::remove_file(f); }
+            index(&open(), &args[1..])
         }
         Some("sql") => sql(&args[1..]),
         Some("session") => session(&args[1..]),
@@ -117,15 +144,17 @@ fn main() {
     }
 }
 
-const HELP: &str = "ctxgrep: grep over every Claude Code session on this machine (all agents, tool output included)
+const HELP: &str = "ctxgrep: grep over every Claude Code and Antigravity session on this machine (all agents, thinking & tool output included)
 
   ctxgrep [options] <words>        search; newest first, one hit per line:
                                    <local time>  <agent>  <session>:<turn>  <role>[tool]  <text>
   ctxgrep last [agent]             your previous session's talk, in order: the first call after a clear
-  ctxgrep session <session|agent> [--from TURN] [--to TURN] [--talk]
+  ctxgrep session <session|agent> [--from TURN] [--to TURN] [--talk] [--full]
                                    read one session in order; an agent name means its newest session
   ctxgrep sql \"<select ...>\"       read-only SQL over sessions and spans (tab-separated out)
-  ctxgrep index | rebuild          read what is new in ~/.claude/projects | drop the store and read it all
+  ctxgrep index [--cwd DIR] [PATH...]
+                                   read what is new in default sources or given paths
+  ctxgrep rebuild                  drop the store and read everything again
   ctxgrep doctor                   check the install: one line per check, exit 1 if any fails
 
 Words use full-text syntax: juniper desk (both), \"exact phrase\", juni*, a OR b, a NOT b, NEAR(a b, 10).
@@ -137,44 +166,98 @@ Options:
   -l               list matching sessions instead of hits
   -c               count matching turns
   -m <N>           at most N hits (default 20)
-  --agent <name>   one agent's sessions          --session <id>   one session (a prefix is enough)
-  --role <role>    user | assistant | tool_use | tool_result | system
-  --tool <name>    Bash, Edit, Read, Write, ... (tool_use and tool_result turns)
+  --agent <name>   one agent's sessions (e.g. antigravity)  --session <id>  one session (a prefix is enough)
+  --role <role>    user | assistant | thinking | tool_use | tool_result | system
+  --tool <name>    Bash, Edit, Read, Write, run_command, ... (tool_use and tool_result turns)
   --cwd <text>     sessions whose working folder contains this text
   --since <time>   at or after;  --until <time>  before
                    a time is 30m, 2h, 3d or '2 hours ago'; today, yesterday; 15:30 or 2026-11-18 15:30 (local);
                    or ISO with Z or an offset. All times shown are local.
 
 Exit 0 when something matched, 1 when nothing did (stderr says whether the words or the filters ruled it out), 2 on an error.
-Store: $CTXGREP_DB or ~/.local/share/ctxgrep/ctxgrep.db.  Source: $CTXGREP_SRC or ~/.claude/projects.
+Store: $CTXGREP_DB or ~/.local/share/ctxgrep/ctxgrep.db.
+Sources: $CTXGREP_SRC (colon-separated) or ~/.claude/projects and ~/.gemini/antigravity*/brain.
 ";
 
 // ---------- index ----------
+
+fn prefer_full_transcript(p: PathBuf) -> Option<PathBuf> {
+    if p.file_name().is_some_and(|n| n == "transcript.jsonl") {
+        let full = p.with_file_name("transcript_full.jsonl");
+        if full.exists() { return None; }
+    }
+    Some(p)
+}
 
 fn jsonl_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
-        if p.is_dir() { jsonl_files(&p, out) } else if p.extension().is_some_and(|x| x == "jsonl") { out.push(p) }
+        if p.is_dir() {
+            if p.file_name().is_some_and(|n| n == "chunks") { continue; }
+            jsonl_files(&p, out);
+        } else if p.extension().is_some_and(|x| x == "jsonl") {
+            if let Some(kept) = prefer_full_transcript(p) { out.push(kept); }
+        }
     }
 }
 
-fn index(c: &Connection) {
+fn index(c: &Connection, args: &[String]) {
+    let mut default_cwd: Option<String> = None;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut i = 0;
+    let mut after_sep = false;
+    while i < args.len() {
+        let a = &args[i];
+        if !after_sep && a == "--" { after_sep = true; i += 1; continue; }
+        if !after_sep && a == "--cwd" {
+            let val = args.get(i + 1).unwrap_or_else(|| die("--cwd requires a folder path"));
+            default_cwd = Some(val.clone());
+            i += 2;
+            continue;
+        }
+        if !after_sep && a.starts_with('-') {
+            die(&format!("unknown option {a} for index; see ctxgrep --help"));
+        }
+        paths.push(PathBuf::from(a));
+        i += 1;
+    }
+
     let mut files = Vec::new();
-    jsonl_files(&src_dir(), &mut files);
+    if paths.is_empty() {
+        for dir in src_dirs() { jsonl_files(&dir, &mut files); }
+    } else {
+        for p in paths {
+            if p.is_dir() {
+                jsonl_files(&p, &mut files);
+            } else if p.file_name().is_some_and(|n| n == "transcript.jsonl") && p.with_file_name("transcript_full.jsonl").exists() {
+                files.push(p.with_file_name("transcript_full.jsonl"));
+            } else {
+                files.push(p);
+            }
+        }
+    }
+
     let (mut n_files, mut n_spans) = (0, 0usize);
     let started = std::time::Instant::now();
     for (i, f) in files.iter().enumerate() {
-        match index_file(c, f) { Ok(0) => {}, Ok(n) => { n_files += 1; n_spans += n } Err(e) => eprintln!("ctxgrep: {}: {e}", f.display()) }
-        // A first index of a long history takes many minutes; say it is moving, and that a stop loses nothing.
-        if n_files > 0 && n_files % 250 == 0 && (i + 1) < files.len() {
-            eprintln!("ctxgrep: {} of {} files read, {n_spans} spans so far ({}s; safe to stop: the next run carries on)", i + 1, files.len(), started.elapsed().as_secs());
+        match index_file(c, f, default_cwd.as_deref()) {
+            Ok(0) => {},
+            Ok(n) => {
+                n_files += 1;
+                n_spans += n;
+                // A first index of a long history takes many minutes; say it is moving, and that a stop loses nothing.
+                if n_files % 250 == 0 && (i + 1) < files.len() {
+                    eprintln!("ctxgrep: {} of {} files read, {n_spans} spans so far ({}s; safe to stop: the next run carries on)", i + 1, files.len(), started.elapsed().as_secs());
+                }
+            }
+            Err(e) => eprintln!("ctxgrep: {}: {e}", f.display()),
         }
     }
     println!("indexed {n_spans} spans from {n_files} changed files ({} files seen)", files.len());
 }
 
-fn index_file(c: &Connection, f: &Path) -> Result<usize, String> {
+fn index_file(c: &Connection, f: &Path, default_cwd: Option<&str>) -> Result<usize, String> {
     let key = f.to_string_lossy().to_string();
     let len = std::fs::metadata(f).map_err(|e| e.to_string())?.len();
     let (from, mut line_no): (u64, i64) = c
@@ -193,7 +276,7 @@ fn index_file(c: &Connection, f: &Path) -> Result<usize, String> {
         if got == 0 || buf.last() != Some(&b'\n') { break } // a half-written last line waits for the next run
         read += got as u64;
         line_no += 1;
-        if let Ok(v) = serde_json::from_slice::<Value>(&buf) { n += take_line(&tx, f, line_no, &v)? }
+        if let Ok(v) = serde_json::from_slice::<Value>(&buf) { n += take_line(&tx, f, line_no, &v, default_cwd)? }
     }
     tx.execute("insert into offsets(file, bytes_read, lines) values(?,?,?) on conflict(file) do update set bytes_read=excluded.bytes_read, lines=excluded.lines",
         params![key, read as i64, line_no]).map_err(|e| e.to_string())?;
@@ -219,57 +302,122 @@ fn content_text(v: &Value) -> String {
     }
 }
 
-fn take_line(c: &Connection, f: &Path, turn: i64, v: &Value) -> Result<usize, String> {
-    let Some(sid) = s(v, "sessionId") else { return Ok(0) };
-    let ty = s(v, "type").unwrap_or_default();
-    let ts = s(v, "timestamp");
+fn agy_session_id(f: &Path) -> String {
+    let comps: Vec<Component<'_>> = f.components().collect();
+    for i in 1..comps.len() {
+        if let Component::Normal(name) = comps[i] {
+            if name == ".system_generated" {
+                if let Component::Normal(prev) = comps[i - 1] {
+                    return prev.to_string_lossy().into_owned();
+                }
+            }
+        }
+    }
+    f.file_stem().and_then(|x| x.to_str()).unwrap_or("unknown").to_string()
+}
+
+fn upsert_session(c: &Connection, sid: &str, f: &Path, ts: Option<&str>) -> Result<(), String> {
     c.execute("insert into sessions(session_id, file, started_at, ended_at) values(?1,?2,?3,?3) on conflict(session_id) do nothing",
         params![sid, f.to_string_lossy(), ts]).map_err(|e| e.to_string())?;
-    if let Some(t) = &ts {
+    if let Some(t) = ts {
         c.execute("update sessions set started_at=coalesce(min(started_at,?2),?2), ended_at=coalesce(max(ended_at,?2),?2) where session_id=?1",
             params![sid, t]).map_err(|e| e.to_string())?;
     }
-    if ty == "agent-name" {
-        if let Some(a) = s(v, "agentName") { c.execute("update sessions set agent=? where session_id=?", params![a, sid]).map_err(|e| e.to_string())?; }
-        return Ok(0);
+    Ok(())
+}
+
+fn put_span(c: &Connection, sid: &str, ts: Option<&str>, turn: i64, uuid: Option<&str>, parent: Option<&str>,
+    role: &str, tool: Option<String>, use_id: Option<String>, text: String) -> Result<usize, String> {
+    if text.trim().is_empty() { return Ok(0) }
+    let (text, bytes) = clip(text);
+    c.execute("insert into spans(session_id, ts, turn, uuid, parent_uuid, role, tool, use_id, text, bytes) values(?,?,?,?,?,?,?,?,?,?)",
+        params![sid, ts, turn, uuid, parent, role, tool, use_id, text, bytes]).map_err(|e| e.to_string())?;
+    Ok(1)
+}
+
+fn take_line(c: &Connection, f: &Path, line_no: i64, v: &Value, default_cwd: Option<&str>) -> Result<usize, String> {
+    if let Some(sid) = s(v, "sessionId") {
+        let ty = s(v, "type").unwrap_or_default();
+        let ts = s(v, "timestamp");
+        upsert_session(c, &sid, f, ts.as_deref())?;
+        if ty == "agent-name" {
+            if let Some(a) = s(v, "agentName") { c.execute("update sessions set agent=? where session_id=?", params![a, sid]).map_err(|e| e.to_string())?; }
+            return Ok(0);
+        }
+        if let Some(cwd) = s(v, "cwd").or_else(|| default_cwd.map(str::to_string)) {
+            c.execute("update sessions set cwd=coalesce(cwd,?) where session_id=?", params![cwd, sid]).map_err(|e| e.to_string())?;
+        }
+        let msg = v.get("message");
+        if ty == "assistant" {
+            if let Some(m) = msg.and_then(|m| s(m, "model")) { c.execute("update sessions set model=? where session_id=?", params![m, sid]).map_err(|e| e.to_string())?; }
+        }
+        let (uuid, parent) = (s(v, "uuid"), s(v, "parentUuid"));
+        let put = |role: &str, tool: Option<String>, use_id: Option<String>, text: String| {
+            put_span(c, &sid, ts.as_deref(), line_no, uuid.as_deref(), parent.as_deref(), role, tool, use_id, text)
+        };
+        let mut n = 0;
+        match ty.as_str() {
+            "user" => match msg.and_then(|m| m.get("content")) {
+                Some(Value::Array(parts)) => for p in parts {
+                    if s(p, "type").as_deref() == Some("tool_result") {
+                        let id = s(p, "tool_use_id");
+                        let tool: Option<String> = id.as_ref().and_then(|i| c.query_row(
+                            "select tool from spans where use_id=? and role='tool_use' limit 1", [i], |r| r.get(0)).optional().ok().flatten());
+                        n += put("tool_result", tool, id, content_text(p.get("content").unwrap_or(&Value::Null)))?;
+                    } else if let Some(t) = p.get("text").and_then(Value::as_str) { n += put("user", None, None, t.to_string())? }
+                },
+                Some(other) => n += put("user", None, None, content_text(other))?,
+                None => {}
+            },
+            "assistant" => match msg.and_then(|m| m.get("content")) {
+                Some(Value::Array(parts)) => for p in parts {
+                    match s(p, "type").as_deref() {
+                        Some("text") => n += put("assistant", None, None, s(p, "text").unwrap_or_default())?,
+                        Some("thinking") => n += put("thinking", None, None, s(p, "thinking").unwrap_or_default())?,
+                        Some("tool_use") => n += put("tool_use", s(p, "name"), s(p, "id"), p.get("input").map(Value::to_string).unwrap_or_default())?,
+                        _ => {}
+                    }
+                },
+                Some(Value::String(t)) => n += put("assistant", None, None, t.clone())?,
+                _ => {}
+            },
+            "system" => n += put("system", None, None, s(v, "content").unwrap_or_default())?,
+            _ => {}
+        }
+        return Ok(n);
     }
-    if let Some(cwd) = s(v, "cwd") { c.execute("update sessions set cwd=coalesce(cwd,?) where session_id=?", params![cwd, sid]).map_err(|e| e.to_string())?; }
-    let msg = v.get("message");
-    if ty == "assistant" {
-        if let Some(m) = msg.and_then(|m| s(m, "model")) { c.execute("update sessions set model=? where session_id=?", params![m, sid]).map_err(|e| e.to_string())?; }
+
+    let Some(step_index) = v.get("step_index") else { return Ok(0) };
+    let sid = agy_session_id(f);
+    let ts = s(v, "created_at");
+    let turn = step_index.as_i64().unwrap_or(line_no);
+    upsert_session(c, &sid, f, ts.as_deref())?;
+    c.execute("update sessions set agent=coalesce(agent, 'antigravity') where session_id=?", [&sid]).map_err(|e| e.to_string())?;
+    if let Some(cwd) = default_cwd {
+        c.execute("update sessions set cwd=coalesce(cwd,?) where session_id=?", params![cwd, sid]).map_err(|e| e.to_string())?;
     }
-    let (uuid, parent) = (s(v, "uuid"), s(v, "parentUuid"));
-    let put = |role: &str, tool: Option<String>, use_id: Option<String>, text: String| -> Result<usize, String> {
-        if text.trim().is_empty() { return Ok(0) }
-        let (text, bytes) = clip(text);
-        c.execute("insert into spans(session_id, ts, turn, uuid, parent_uuid, role, tool, use_id, text, bytes) values(?,?,?,?,?,?,?,?,?,?)",
-            params![sid, ts, turn, uuid, parent, role, tool, use_id, text, bytes]).map_err(|e| e.to_string())?;
-        Ok(1)
+    let put = |role: &str, tool: Option<String>, text: String| {
+        put_span(c, &sid, ts.as_deref(), turn, None, None, role, tool, None, text)
     };
     let mut n = 0;
-    match ty.as_str() {
-        "user" => match msg.and_then(|m| m.get("content")) {
-            Some(Value::Array(parts)) => for p in parts {
-                if s(p, "type").as_deref() == Some("tool_result") {
-                    let id = s(p, "tool_use_id");
-                    let tool: Option<String> = id.as_ref().and_then(|i| c.query_row(
-                        "select tool from spans where use_id=? and role='tool_use' limit 1", [i], |r| r.get(0)).optional().ok().flatten());
-                    n += put("tool_result", tool, id, content_text(p.get("content").unwrap_or(&Value::Null)))?;
-                } else if let Some(t) = p.get("text").and_then(Value::as_str) { n += put("user", None, None, t.to_string())? }
-            },
-            Some(other) => n += put("user", None, None, content_text(other))?,
-            None => {}
-        },
-        "assistant" => if let Some(Value::Array(parts)) = msg.and_then(|m| m.get("content")) {
-            for p in parts {
-                match s(p, "type").as_deref() {
-                    Some("text") => n += put("assistant", None, None, s(p, "text").unwrap_or_default())?,
-                    Some("tool_use") => n += put("tool_use", s(p, "name"), s(p, "id"), p.get("input").map(Value::to_string).unwrap_or_default())?,
-                    _ => {} // thinking is left out
+    match s(v, "type").as_deref() {
+        Some("USER_INPUT") => n += put("user", None, s(v, "content").unwrap_or_default())?,
+        Some("PLANNER_RESPONSE") => {
+            if let Some(m) = s(v, "model").filter(|m| !m.is_empty()) {
+                c.execute("update sessions set model=? where session_id=?", params![m, sid]).map_err(|e| e.to_string())?;
+            }
+            if let Some(th) = s(v, "thinking") { n += put("thinking", None, th)?; }
+            if let Some(ct) = s(v, "content") { n += put("assistant", None, ct)?; }
+            if let Some(calls) = v.get("tool_calls").and_then(Value::as_array) {
+                for tc in calls {
+                    n += put("tool_use", s(tc, "name"), tc.get("args").map(Value::to_string).unwrap_or_default())?;
                 }
             }
-        },
-        "system" => n += put("system", None, None, s(v, "content").unwrap_or_default())?,
+        }
+        Some("GENERIC") => {
+            let role = if s(v, "source").as_deref() == Some("MODEL") { "tool_result" } else { "system" };
+            n += put(role, None, s(v, "content").unwrap_or_default())?;
+        }
         _ => {}
     }
     Ok(n)
@@ -328,8 +476,7 @@ fn when(v: &str) -> String {
     out.unwrap_or_else(|| die(&format!("can't read the time '{v}': use 2h, '2 hours ago', today, yesterday, 15:30, 2026-11-18 15:30, or ISO")))
 }
 
-fn local(ts: &str) -> String {
-    let c = Connection::open_in_memory().unwrap();
+fn local(c: &Connection, ts: &str) -> String {
     c.query_row("select strftime('%m-%d %H:%M:%S', ?1, 'localtime')", [ts], |r| r.get(0)).unwrap_or_else(|_| ts.to_string())
 }
 
@@ -354,30 +501,87 @@ fn around(text: &str, re: &regex::Regex, width: usize) -> String {
 
 struct Hit { id: i64, ts: String, agent: String, sid: String, turn: i64, role: String, tool: Option<String>, text: String }
 
-fn print_hit(h: &Hit, mark: &str) {
+fn print_hit(c: &Connection, h: &Hit, mark: &str) {
     let who = if h.agent.is_empty() { "-" } else { &h.agent };
     let role = match &h.tool { Some(t) => format!("{}[{t}]", h.role), None => h.role.clone() };
-    println!("{mark}{}  {who}  {}:{}  {role}  {}", local(&h.ts), &h.sid[..8.min(h.sid.len())], h.turn, h.text);
+    println!("{mark}{}  {who}  {}:{}  {role}  {}", local(c, &h.ts), &h.sid[..8.min(h.sid.len())], h.turn, h.text);
+}
+
+/// Quote punctuated bare words as FTS5 phrases while leaving FTS5 operators (`NEAR(...)`, `"..."`, trailing `*`) intact.
+fn fts_query(words: &[String]) -> String {
+    let quote_word = |w: &str| {
+        if w.is_empty() || w.contains('"') || w.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '*') {
+            w.to_string()
+        } else {
+            format!("\"{w}\"")
+        }
+    };
+    let tokens: Vec<String> = words.iter()
+        .flat_map(|w| if w.contains('"') { vec![w.clone()] } else { w.split_whitespace().map(String::from).collect() })
+        .collect();
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut in_near = false;
+    for tok in tokens {
+        let mut s = tok.as_str();
+        let mut prefix = "";
+        if !in_near && s.starts_with("NEAR(") {
+            prefix = "NEAR(";
+            s = &s[5..];
+            in_near = true;
+        }
+        if in_near {
+            let mut suffix = "";
+            if let Some(rest) = s.strip_suffix(')') {
+                suffix = ")";
+                s = rest;
+                in_near = false;
+            }
+            if let Some(rest) = s.strip_suffix(',') {
+                out.push(format!("{prefix}{},{suffix}", quote_word(rest)));
+            } else {
+                out.push(format!("{prefix}{}{suffix}", quote_word(s)));
+            }
+        } else {
+            out.push(quote_word(s));
+        }
+    }
+    out.join(" ")
 }
 
 fn search(a: &[String]) {
-    let valued = ["-C", "-m", "--agent", "--session", "--role", "--tool", "--cwd", "--since", "--until"];
-    let switches = ["-E", "-i", "-l", "-c"];
+    let (mut is_regex, mut count, mut ci, mut list) = (false, false, false, false);
+    let (mut ctx, mut max) = (0i64, 20i64);
+    let (mut agent, mut session_id, mut role, mut tool, mut cwd, mut since, mut until) = (None, None, None, None, None, None, None);
     let mut words = Vec::new();
     let mut i = 0;
+    let mut after_sep = false;
     while i < a.len() {
-        if valued.contains(&a[i].as_str()) { i += 2 }
-        else if switches.contains(&a[i].as_str()) { i += 1 }
-        else if a[i].starts_with('-') && a[i].len() > 1 && !a[i].starts_with("--") && a[i].chars().nth(1).is_some_and(|c| c.is_ascii_alphabetic()) {
-            die(&format!("unknown option {}; see ctxgrep --help", a[i]))
-        } else { words.push(a[i].clone()); i += 1 }
+        let cur = &a[i];
+        if !after_sep && cur == "--" { after_sep = true; i += 1; continue; }
+        if !after_sep {
+            let next_val = || a.get(i + 1).cloned().unwrap_or_else(|| die(&format!("{cur} requires a value")));
+            match cur.as_str() {
+                "-E" => { is_regex = true; i += 1; continue; }
+                "-i" => { ci = true; i += 1; continue; }
+                "-l" => { list = true; i += 1; continue; }
+                "-c" => { count = true; i += 1; continue; }
+                "-C" => { ctx = next_val().parse().unwrap_or_else(|_| die("-C takes a number")); i += 2; continue; }
+                "-m" => { max = next_val().parse().unwrap_or_else(|_| die("-m takes a number")); i += 2; continue; }
+                "--agent" => { agent = Some(next_val()); i += 2; continue; }
+                "--session" => { session_id = Some(next_val()); i += 2; continue; }
+                "--role" => { role = Some(next_val()); i += 2; continue; }
+                "--tool" => { tool = Some(next_val()); i += 2; continue; }
+                "--cwd" => { cwd = Some(next_val()); i += 2; continue; }
+                "--since" => { since = Some(when(&next_val())); i += 2; continue; }
+                "--until" => { until = Some(when(&next_val())); i += 2; continue; }
+                _ if cur.starts_with('-') && cur.len() > 1 => die(&format!("unknown option {cur}; see ctxgrep --help")),
+                _ => {}
+            }
+        }
+        words.push(cur.clone());
+        i += 1;
     }
-    let regex = a.iter().any(|x| x == "-E").then(|| words.join(" "));
-    let count = a.iter().any(|x| x == "-c");
-    let ci = a.iter().any(|x| x == "-i");
-    let list = a.iter().any(|x| x == "-l");
-    let ctx: i64 = flag(a, "-C").map(|x| x.parse().unwrap_or_else(|_| die("-C takes a number"))).unwrap_or(0);
-    let max: i64 = flag(a, "-m").map(|x| x.parse().unwrap_or_else(|_| die("-m takes a number"))).unwrap_or(20);
+    let regex = is_regex.then(|| words.join(" "));
     if words.is_empty() { die("give words to search for (or a regex with -E); see ctxgrep --help") }
     let re = regex.as_ref().map(|p| regex::RegexBuilder::new(p).case_insensitive(ci).build().unwrap_or_else(|e| die(&format!("bad regex: {e}"))));
 
@@ -390,12 +594,8 @@ fn search(a: &[String]) {
         and (?5 is null or s.tool = ?5) and (?6 is null or x.cwd like '%' || ?6 || '%')
         and (?7 is null or s.ts >= ?7) and (?8 is null or s.ts < ?8)";
     let shown = if regex.is_some() { "s.text" } else { "snippet(spans_fts, 0, '[', ']', '…', 30)" };
-    // A bare word with punctuation (install-walk, foo.rs, a/b) is an FTS5 syntax error or a column filter, so quote it as a phrase.
-    // Words already in FTS syntax (quoted, OR/AND/NOT/NEAR, a trailing *) pass through unchanged.
-    let fts_word = |w: &String| if w.contains('"') || w.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '*') { w.clone() } else { format!("\"{w}\"") };
-    let pattern = regex.clone().unwrap_or_else(|| words.iter().flat_map(|w| if w.contains('"') { vec![w.clone()] } else { w.split_whitespace().map(String::from).collect() }).map(|w| fts_word(&w)).collect::<Vec<_>>().join(" "));
-    let ps = params![pattern, flag(a, "--agent"), flag(a, "--session"), flag(a, "--role"), flag(a, "--tool"), flag(a, "--cwd"),
-        flag(a, "--since").map(|v| when(&v)), flag(a, "--until").map(|v| when(&v)), max];
+    let pattern = regex.clone().unwrap_or_else(|| fts_query(&words));
+    let ps = params![pattern, agent, session_id, role, tool, cwd, since, until, max];
 
     if count {
         let q = format!("select count(*) from {from} where {matcher} and {filters} and ?9 is not null");
@@ -412,7 +612,7 @@ fn search(a: &[String]) {
         let mut rows = st.query(ps).unwrap_or_else(|e| die(&e.to_string()));
         while let Some(r) = rows.next().unwrap_or_else(|e| die(&e.to_string())) {
             let (sid, agent, first, last, hits): (String, String, String, String, i64) = (r.get(0).unwrap(), r.get(1).unwrap(), r.get(2).unwrap(), r.get(3).unwrap(), r.get(4).unwrap());
-            println!("{sid}  {}  {} to {}  {hits} hits", if agent.is_empty() { "-" } else { &agent }, local(&first), local(&last));
+            println!("{sid}  {}  {} to {}  {hits} hits", if agent.is_empty() { "-" } else { &agent }, local(&c, &first), local(&c, &last));
             n += 1;
         }
         if n == 0 { explain(&c, from, matcher, &pattern) }
@@ -429,7 +629,7 @@ fn search(a: &[String]) {
     if hits.is_empty() { explain(&c, from, matcher, &pattern); std::process::exit(1) }
     for (k, h) in hits.iter().enumerate() {
         let text = match &re { Some(re) => around(&h.text, re, 220), None => one_line(&h.text, 220) };
-        if ctx == 0 { print_hit(&Hit { text, ..clone_hit(h) }, ""); continue }
+        if ctx == 0 { print_hit(&c, &Hit { text, ..clone_hit(h) }, ""); continue }
         if k > 0 { println!("--") }
         let mut st = c.prepare("select s.id, s.ts, coalesce(x.agent,''), s.session_id, s.turn, s.role, s.tool, s.text
             from spans s join sessions x using(session_id) where s.session_id = ?1 and s.turn between ?2 and ?3 order by s.turn, s.id").unwrap();
@@ -440,7 +640,7 @@ fn search(a: &[String]) {
         for n in near {
             let is_hit = n.id == h.id;
             let t = if is_hit { text.clone() } else { one_line(&n.text, 220) };
-            print_hit(&Hit { text: t, ..n }, if is_hit { "> " } else { "  " });
+            print_hit(&c, &Hit { text: t, ..n }, if is_hit { "> " } else { "  " });
         }
     }
 }
@@ -468,6 +668,7 @@ fn session(a: &[String]) {
     let from: i64 = flag(a, "--from").and_then(|x| x.parse().ok()).unwrap_or(0);
     let to: i64 = flag(a, "--to").and_then(|x| x.parse().ok()).unwrap_or(i64::MAX);
     let talk = a.iter().any(|x| x == "--talk");
+    let full = a.iter().any(|x| x == "--full");
     eprintln!("session {sid}");
     let mut st = c.prepare("select s.id, s.ts, coalesce(x.agent,''), s.session_id, s.turn, s.role, s.tool, s.text
         from spans s join sessions x using(session_id)
@@ -476,7 +677,10 @@ fn session(a: &[String]) {
         id: r.get(0)?, ts: r.get::<_, Option<String>>(1)?.unwrap_or_default(), agent: r.get(2)?, sid: r.get(3)?, turn: r.get(4)?,
         role: r.get(5)?, tool: r.get(6)?, text: r.get(7)?,
     })).unwrap().filter_map(Result::ok).collect();
-    for h in rows { let t = one_line(&h.text, 400); print_hit(&Hit { text: t, ..h }, "") }
+    for h in rows {
+        let t = if full { h.text.clone() } else { one_line(&h.text, 400) };
+        print_hit(&c, &Hit { text: t, ..h }, "");
+    }
 }
 
 /// This process's Claude Code session: walk up the parents to the one with a ~/.claude/sessions/<pid>.json.
@@ -497,14 +701,32 @@ fn own_session() -> Option<String> {
 fn last(a: &[String]) {
     let c = ro(false);
     let me = own_session();
-    let agent: Option<String> = a.iter().find(|x| !x.starts_with('-')).cloned().or_else(|| me.as_ref().and_then(|m|
+    let mut pos_agent: Option<String> = None;
+    let mut pass = Vec::new();
+    let mut i = 0;
+    while i < a.len() {
+        let cur = &a[i];
+        match cur.as_str() {
+            "--from" | "--to" => {
+                let val = a.get(i + 1).cloned().unwrap_or_else(|| die(&format!("{cur} requires a turn number")));
+                pass.push(cur.clone());
+                pass.push(val);
+                i += 2;
+            }
+            "--talk" | "--full" => { pass.push(cur.clone()); i += 1; }
+            _ if cur.starts_with('-') => die(&format!("unknown option {cur} for last; see ctxgrep --help")),
+            _ if pos_agent.is_none() => { pos_agent = Some(cur.clone()); i += 1; }
+            _ => die(&format!("unexpected argument {cur} for last; see ctxgrep --help")),
+        }
+    }
+    let agent: Option<String> = pos_agent.or_else(|| me.as_ref().and_then(|m|
         c.query_row("select agent from sessions where session_id = ?", [m], |r| r.get(0)).optional().ok().flatten().flatten()));
     let Some(agent) = agent else { die("no agent name for this session yet; give one: ctxgrep last <agent>") };
     let sid: String = c.query_row(
         "select session_id from sessions where agent = ?1 and session_id != coalesce(?2, '') order by ended_at desc limit 1",
         params![agent, me], |r| r.get(0)).optional().unwrap().unwrap_or_else(|| die(&format!("no earlier session for {agent}")));
     let mut args = vec![sid, "--talk".to_string()];
-    args.extend(a.iter().filter(|x| x.starts_with('-') || x.parse::<i64>().is_ok()).cloned());
+    args.extend(pass);
     session(&args)
 }
 

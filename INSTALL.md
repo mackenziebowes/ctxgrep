@@ -1,8 +1,6 @@
 # Installing ctxgrep (for the agent doing the install)
 
-You are installing `ctxgrep`, a command-line search over the user's Claude Code transcripts (`~/.claude/projects`). It builds from source with Rust. Follow the steps in order. Each has a **Check**; do not move on until it passes.
-
-Do not touch `hooks/`, `backup/` or `index/` in this repo: they are for the author's machine only (see README.md, "What is not in this release").
+You are installing `ctxgrep`, a command-line search over the user's Claude Code (`~/.claude/projects`) and Antigravity (`~/.gemini/antigravity*/brain`) transcripts. It builds from source with Rust. Follow the steps in order. Each has a **Check**; do not move on until it passes.
 
 If you don't have the repo yet, clone it: `git clone https://github.com/mackenziebowes/ctxgrep.git`; **Check:** the new `ctxgrep` folder holds `Cargo.toml`.
 
@@ -40,7 +38,7 @@ The first build downloads crates and compiles SQLite; about a minute.
 <PREFIX>/bin/ctxgrep --version
 ```
 
-prints `ctxgrep 0.1.0`.
+prints `ctxgrep 0.2.0`.
 
 **If not:**
 - `could not find Cargo.toml`: `<REPO>` is wrong; it must be the folder holding `Cargo.toml`.
@@ -72,7 +70,7 @@ Run:
 ctxgrep index
 ```
 
-This reads `~/.claude/projects` (read-only) and writes the store at `~/.local/share/ctxgrep/ctxgrep.db`. To keep the store somewhere else, set `CTXGREP_DB=<path>` for this and every later command; likewise `CTXGREP_SRC=<folder>` if the transcripts are not in `~/.claude/projects`.
+This reads `~/.claude/projects` and `~/.gemini/antigravity*/brain` (read-only) and writes the store at `~/.local/share/ctxgrep/ctxgrep.db`. To keep the store somewhere else, set `CTXGREP_DB=<path>` for this and every later command; likewise `CTXGREP_SRC=<paths>` (colon-separated) if the transcripts live elsewhere.
 
 The first run reads the whole history. It was still running after ten minutes on a 27 GB history, so for a very large history run it in the background or with a long timeout, and tell the user it is working. Running it again later only reads what is new.
 
@@ -100,7 +98,7 @@ ctxgrep doctor
 **Check:** exit code 0 and four lines, all starting with `ok`:
 
 ```
-ok    binary: ctxgrep 0.1.0 runs; SQLite 3.50.2 with FTS5
+ok    binary: ctxgrep 0.2.0 runs; SQLite 3.50.2 with FTS5
 ok    source: /home/you/.claude/projects has 42 transcript files
 ok    store: /home/you/.local/share/ctxgrep/ctxgrep.db is writable
 ok    index: 9034 spans indexed
@@ -110,7 +108,7 @@ ok    index: 9034 spans indexed
 
 **If not:**
 - `FAIL  binary`: the build has no full-text search. Rebuild from a clean copy of `<REPO>` (step 2).
-- `FAIL  source`: the transcript folder is missing or has no `.jsonl` files. Claude Code must have been used on this machine; if the transcripts live elsewhere, set `CTXGREP_SRC`.
+- `FAIL  source`: the transcript folders are missing or have no `.jsonl` files. Claude Code or Antigravity must have been used on this machine; if the transcripts live elsewhere, set `CTXGREP_SRC`.
 - `FAIL  store`: the store's folder is not writable; set `CTXGREP_DB` to a path the user can write, then re-run step 4.
 - `FAIL  index`: the store is empty; run step 4.
 
@@ -131,3 +129,11 @@ ctxgrep -m 5 <word>
 **If not:** exit code 1 and `ctxgrep: nothing in any session matches '<word>', before any filter` means the word is not in the history (or the index is old: run `ctxgrep index` and retry); try another word. Any other error: read the message; `ctxgrep --help` lists every option.
 
 Done. Tell the user: run `ctxgrep index` before searching to pick up new conversations, and see README.md for the commands.
+
+## 7. Link as a plugin (optional)
+
+To give your agent the `ctxgrep` skill and per-turn auto-indexing `Stop` hook:
+
+- **Antigravity:** `mkdir -p ~/.gemini/config/plugins && ln -sfn <REPO> ~/.gemini/config/plugins/ctxgrep`
+- **Claude Code:** `claude --plugin-dir <REPO>`
+- **Other Agent Skills harnesses:** copy or symlink `<REPO>/skills/ctxgrep` into your harness's skills directory.

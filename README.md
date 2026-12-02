@@ -1,79 +1,94 @@
 # ctxgrep
 
-**Moved 2026-11-28: ctxgrep (and the ctxgauge hook, the index and backup units) now live in `~/dev/agent-spaces/tools/ctxgrep` (with `core` and `e2e` inside it), with this repo's full history. Build and install it from there with `BIN_NAME=ctxgrep tools/bin/ship.sh master`. Claude Code's settings and the systemd units now point there. The code here is no longer built, installed or run. GitHub's `mackenziebowes/ctxgrep` is kept current from there with `git subtree push --prefix=tools/ctxgrep`.**
+`ctxgrep` is a fast cross-session transcript search CLI and multi-harness plugin. It indexes your local **Claude Code** (`~/.claude/projects`) and **Antigravity** (`~/.gemini/antigravity*/brain`) sessions—including user prompts, assistant replies, `thinking` blocks, tool calls, and tool outputs—into a single SQLite FTS5 store so you or your agents can find "that thing we figured out last week" without remembering which project or harness it happened in.
 
-`ctxgrep` searches every Claude Code conversation you have ever had, on this machine, in one command, so you can find "that thing we figured out last week" without remembering which project it was in.
+Raw transcripts are never modified, and nothing leaves your machine.
 
-It reads the transcripts Claude Code already keeps in `~/.claude/projects` (your messages, Claude's replies, and the output of every tool it ran) and builds a small search index from them. Your transcripts are never changed, and nothing leaves your machine.
+## Examples
 
-## Example
+Search across every indexed Claude Code and Antigravity session:
 
-You remember fixing a checkout bug that had something to do with `juniper`, but not where:
-
-```
+```bash
 $ ctxgrep juniper
 11-19 20:41:30  -  7be40d15:2  assistant  Astro. [Juniper] needs a Python runtime on the host, and the blog deploys to plain static hosting.
 11-19 20:41:09  -  7be40d15:1  user  which static site generator did we pick for the blog, and why not [juniper]?
-11-10 15:03:05  -  3f9c1a72:4  assistant  …[juniper] 4.2 renamed the cookie from [juniper]-session to jn_sess, so checkout.py:41 raises KeyError. I'll read the new name from the config instead of hard…
-11-10 15:02:41  -  3f9c1a72:3  tool_result[Bash]  src/checkout.py:41:    token = request.cookies["[juniper]-session"] KeyError: '[juniper]-session'
-11-10 15:02:11  -  3f9c1a72:1  user  checkout is returning a 500 since I upgraded [juniper] to 4.2, can you look?
+11-10 15:03:05  -  3f9c1a72:4  assistant  …[juniper] 4.2 renamed the cookie from [juniper]-session to jn_sess, so checkout.py:41 raises KeyError.
 ```
 
-Newest first, one hit per line: local time, agent name (the session's name, if Claude Code recorded one as `agentName` in its transcript; `-` if not), `session:turn`, who said it (`user`, `assistant`, or `tool_result[Bash]` for a tool's output), then the text with your match in `[brackets]`.
+Filter by harness/agent, role (including `thinking`), tool, or workspace, and show surrounding turns with `-C`:
 
-Want the surrounding conversation? Add `-C 1` for one turn either side, and narrow by project with `--cwd`:
+```bash
+$ ctxgrep --agent antigravity --role thinking marzipan
+12-02 10:10:05  antigravity  deadbeef:1  thinking  hook thinking [marzipan]
 
-```
 $ ctxgrep -C 1 --cwd shop KeyError
   11-10 15:02:41  -  3f9c1a72:3  tool_result[Bash]  src/checkout.py:41:    token = request.cookies["juniper-session"] KeyError: 'juniper-session'
-> 11-10 15:03:05  -  3f9c1a72:4  assistant  …juniper 4.2 renamed the cookie from juniper-session to jn_sess, so checkout.py:41 raises [KeyError]. I'll read the new name from the config instead of hard…
+> 11-10 15:03:05  -  3f9c1a72:4  assistant  …juniper 4.2 renamed the cookie from juniper-session to jn_sess, so checkout.py:41 raises [KeyError].
 ```
 
-Then read a whole session by the id from the second column (a prefix is enough):
+Read a full session in chronological order (`--talk` for `user`/`assistant` only, `--full` to disable the 400-character line cap):
 
+```bash
+$ ctxgrep session 7be40d15 --full
 ```
-$ ctxgrep session 7be40d15
-session 7be40d15-0000-4000-8000-000000000002
-11-19 20:41:09  -  7be40d15:1  user  which static site generator did we pick for the blog, and why not juniper?
-11-19 20:41:30  -  7be40d15:2  assistant  Astro. Juniper needs a Python runtime on the host, and the blog deploys to plain static hosting.
-```
-
-(The sessions above are made up for this page; yours will be your own.)
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `ctxgrep index` | Add anything new from your transcripts to the index. Quick after the first run. **Run it before you search**; searching does not update the index by itself. |
-| `ctxgrep <words>` | Search. `juniper desk` needs both words; also `"exact phrase"`, `juni*`, `a OR b`, `a NOT b`. |
-| `ctxgrep -E '<regex>'` | Search by regular expression instead of words (slower on a big history; combine with `--since` or `--cwd`). |
-| `ctxgrep -C 2 <words>` | Show 2 turns before and after each hit. |
-| `ctxgrep -l <words>` / `-c <words>` | List the matching sessions / count the matching turns. |
-| `ctxgrep --since 3d --role user <words>` | Filter by time (`30m`, `2h`, `3d`, `yesterday`, `2026-11-18 15:30`), `--role` (`user`, `assistant`, `tool_use`, `tool_result`), `--tool Bash`, `--cwd <folder text>`, `--agent <name>`. |
-| `ctxgrep session <id>` | Read one session in order (`--talk` for just the conversation, `--from N --to M` for a range). |
-| `ctxgrep sql "select ..."` | Read-only SQL over the index (tables `sessions` and `spans`). |
-| `ctxgrep rebuild` | Throw the index away and rebuild it from the transcripts. Safe: the transcripts are the source of truth. |
-| `ctxgrep doctor` | Check the install: one line per check, `ok` or what to fix. Exits 1 if anything fails. |
+| `ctxgrep index [--cwd DIR] [PATH...]` | Incrementally index new lines from default sources or specific transcript files/folders. |
+| `ctxgrep <words>` | Full-text search (`a b` needs both; `"exact phrase"`, `juni*`, `a OR b`, `a NOT b`, `NEAR(a b, 10)`). |
+| `ctxgrep -E '<regex>'` | Regex search across span text (combine with `-i`, `--since`, or `--cwd` to narrow). |
+| `ctxgrep -C <N> <words>` | Show `N` turns before and after each hit in the same session. |
+| `ctxgrep -l <words>` / `-c <words>` | List matching sessions / count matching turns. |
+| `ctxgrep --since 3d --role user <words>` | Filter by time (`30m`, `2h`, `3d`, `yesterday`, `2026-11-18 15:30`), `--role` (`user`, `assistant`, `thinking`, `tool_use`, `tool_result`, `system`), `--tool`, `--cwd`, `--agent`, `--session`. |
+| `ctxgrep session <id\|agent>` | Read one session in order (`--talk`, `--full`, `--from N --to M`). |
+| `ctxgrep last [agent]` | Read the previous session's `--talk` for the current or named agent. |
+| `ctxgrep sql "select ..."` | Run read-only SQL over `sessions` and `spans` (TSV output). |
+| `ctxgrep rebuild` | Drop the SQLite store and rebuild it from the raw transcripts. |
+| `ctxgrep doctor` | Check binary/FTS5, sources, writable store, and span count (exits 1 on failure). |
 
-`ctxgrep --help` has the full list. Exit code: 0 if something matched, 1 if nothing did, 2 on an error.
+Exit codes: `0` on match, `1` when nothing matched, `2` on usage or runtime error.
 
-## Install
+### Environment variables
 
-Ask your Claude Code: "Install ctxgrep from https://github.com/mackenziebowes/ctxgrep by following its INSTALL.md." It builds `ctxgrep` from source (needs Rust and a C compiler), installs it into a folder you pick, and ends by running `ctxgrep doctor`.
+- `CTXGREP_DB`: Override the SQLite store path (default: `~/.local/share/ctxgrep/ctxgrep.db`).
+- `CTXGREP_SRC`: Colon-separated transcript root directories (default: `~/.claude/projects:~/.gemini/antigravity/brain:~/.gemini/antigravity-cli/brain:~/.gemini/antigravity-ide/brain`).
 
-## What is not in this release
+## Build & Install
 
-This folder also holds things that only work on Mackenzie's machine. They are not part of `ctxgrep` and the install does not use them:
+Requires Rust (`cargo`) and a C compiler (`cc`) to compile the bundled SQLite with FTS5:
 
-- `hooks/ctxgauge`: Claude Code hooks that type `/clear` into a tmux pane and hand over to the next session. They need Mackenzie's tmux setup and agent tooling.
-- `backup/`: a systemd timer that copies transcripts with rsync to a disk at `/data2`.
-- `index/`: systemd units that run `ctxgrep index` every minute from `~/.cargo/bin`. Until a portable version exists, run `ctxgrep index` yourself before searching.
+```bash
+cargo install --path . --locked
+ctxgrep index
+ctxgrep doctor
+```
+
+See [INSTALL.md](INSTALL.md) for a step-by-step setup guide.
+
+## Plugin Install (Multi-Harness)
+
+This repository is a root-level plugin bundle sharing one skill ([`skills/ctxgrep/SKILL.md`](skills/ctxgrep/SKILL.md)) and one auto-indexing `Stop` hook ([`hooks/index-turn.sh`](hooks/index-turn.sh)) across harnesses:
+
+- **Antigravity** (`plugin.json` + `hooks.json`):
+  ```bash
+  mkdir -p ~/.gemini/config/plugins
+  ln -sfn "$(pwd)" ~/.gemini/config/plugins/ctxgrep
+  ```
+- **Claude Code** (`.claude-plugin/plugin.json` + `hooks/hooks.json`):
+  ```bash
+  claude --plugin-dir "$(pwd)"
+  ```
+- **Other Agent Skills harnesses** (Codex, Cursor, OpenCode, etc.): copy or symlink `skills/ctxgrep/` into your harness's skills directory.
+
+The shared `Stop` hook inspects `.transcriptPath` (Antigravity) or `.transcript_path` (Claude Code) and incrementally runs `ctxgrep index --cwd "$cwd" "$transcript"` after each turn.
 
 ## Limits
 
-- The first `ctxgrep index` reads your whole history. It took longer than ten minutes on Mackenzie's 27 GB of transcripts and was still going, so a large history needs patience. Later runs read only what is new.
-- The index holds a copy of your conversations' text, so treat the index file (`~/.local/share/ctxgrep/ctxgrep.db`) as private, like the transcripts themselves.
-- Each piece of text is cut at 100,000 bytes in the index. Claude's private "thinking" is not indexed.
-- Built and tested on Linux. macOS is expected to work but has not been tried. `ctxgrep last` (previous session of a named agent) needs Linux and a named session.
+- The initial `ctxgrep index` reads your entire transcript history and can take several minutes on multi-gigabyte archives; later runs resume from saved byte offsets and only read appended lines.
+- Each indexed span is truncated at 100,000 bytes (`bytes` retains the original byte length).
+- Reasoning/thinking blocks are indexed under `--role thinking` for both Claude Code and Antigravity.
+- Built and tested on Linux. `ctxgrep last` inspects `/proc/<pid>/stat` and `~/.claude/sessions/<pid>.json` on Linux.
 
-MIT licensed.
+MIT licensed — see [LICENSE](LICENSE).

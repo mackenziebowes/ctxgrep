@@ -1,0 +1,18 @@
+{
+  "name": "ctxgrep",
+  "owner": {
+    "name": "Mackenzie Bowes",
+    "email": "mackenzie@mackenziebowes.com"
+  },
+  "plugins": [
+    {
+      "name": "ctxgrep",
+      "source": "./",
+      "description": "Search and review past Claude Code and Antigravity sessions (user prompts, assistant replies, thinking, and tool calls) with ctxgrep.",
+      "version": "0.2.0",
+      "license": "MIT",
+      "homepage": "https://www.mackenziebowes.com/tools/ctxgrep",
+      "repository": "https://github.com/mackenziebowes/ctxgrep"
+    }
+  ]
+}
